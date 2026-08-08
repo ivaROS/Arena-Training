@@ -70,8 +70,15 @@ class VecStatsRecorder(VecEnvWrapper):
                 self.episode_returns.append(self.cum_rewards[idx])
                 self.cum_rewards[idx] = 0.0
 
-                self.episode_lengths.append(infos[idx]["episode_length"])
-                self.done_reasons[infos[idx]["done_reason"].name] += 1
+                self.episode_lengths.append(infos[idx].get("episode_length", 0))
+                # `done_reason` is a DONE_REASONS enum when the reward function
+                # terminated the episode, but a plain string when task_generator
+                # did (see ArenaBaseEnv.step). Accept either, and never KeyError on
+                # a reason outside DONE_REASONS — bookkeeping must not be able to
+                # kill a training run.
+                reason = infos[idx].get("done_reason") or "unknown"
+                key = getattr(reason, "name", None) or str(reason)
+                self.done_reasons[key] = self.done_reasons.get(key, 0) + 1
 
                 self.num_episodes += 1
 
