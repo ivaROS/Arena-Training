@@ -64,6 +64,13 @@ class ArenaBaseEnv(ABC, gymnasium.Env):
 
     metadata = {"render_modes": ["human"]}
 
+    _TG_OUTCOME_NAMES = {
+        EpisodeRecord.SUCCESS: "SUCCESS",
+        EpisodeRecord.FAILED: "FAILED",
+        EpisodeRecord.SKIPPED: "SKIPPED",
+        EpisodeRecord.FATAL: "FATAL",
+    }
+
     _TIMEOUT_PARAM_DEFAULTS = {
         "reset_task_timeout": 30.0,
         "service_wait_timeout": 30.0,
@@ -378,6 +385,26 @@ class ArenaBaseEnv(ABC, gymnasium.Env):
         """Decodes the given action using the model space encoder."""
         return self._model_space_manager.decode_action(action)
 
+    def _apply_action(self, decoded_action: np.ndarray) -> None:
+        """Actuate the robot with a decoded action.
+
+        The default is a direct ``cmd_vel`` publish — no nav2 controller
+        dependency.  Subclasses whose action is not a velocity (e.g. the
+        planner-select gate, which arbitrates between running planners)
+        override this.
+        """
+        self._cmd_vel_pub.publish(get_twist_from_action(decoded_action))
+
+    def _halt(self) -> None:
+        """Bring the robot to a stop; called at the start of every ``reset()``."""
+        if self._cmd_vel_pub is not None:
+            self._cmd_vel_pub.publish(Twist())
+
+    def _post_step(self, reward: float, info: InformationDict) -> float:
+        """Hook to adjust the step reward / annotate ``info`` after termination
+        has been determined. Returns the (possibly modified) reward."""
+        return reward
+
     def _encode_observation(
         self, observation: ObservationDict
     ) -> EncodedObservationDict:
@@ -407,8 +434,7 @@ class ArenaBaseEnv(ABC, gymnasium.Env):
             )
             self._ready_event.set()
 
-        # Publish velocity command directly — no nav2 controller dependency.
-        self._cmd_vel_pub.publish(get_twist_from_action(decoded_action))
+        self._apply_action(decoded_action)
 
         obs_dict = self.observation_collector.get_observations(
             simulation_state_container=self.__agent_parameters,
@@ -429,11 +455,19 @@ class ArenaBaseEnv(ABC, gymnasium.Env):
         tg = self._latest_episode
         if tg is not None and tg.outcome_state not in (EpisodeRecord.QUEUED, EpisodeRecord.RUNNING):
             done = True
-            info["done_reason"] = tg.outcome_info or f"task_generator:{tg.outcome_state}"
+            # `done_reason` must be a low-cardinality CATEGORY: consumers tally it
+            # (e.g. VecStatsRecorder.done_reasons). task_generator's outcome_info
+            # embeds the elapsed time ("finished after 2.5s"), which would create a
+            # distinct key per episode — keep that detail under `done_info`.
+            info["done_reason"] = f"task_generator:{self._TG_OUTCOME_NAMES.get(tg.outcome_state, tg.outcome_state)}"
+            if tg.outcome_info:
+                info["done_info"] = tg.outcome_info
             info["is_success"] = int(tg.outcome_state == EpisodeRecord.SUCCESS)
             info["episode_length"] = self._steps_curr_episode
         obs_dict["is_terminal"] = done
         self.__is_first_step = False
+
+        reward = self._post_step(reward, info)
 
         if done:
             done_reason = info.get("done_reason", "unknown")
@@ -478,8 +512,7 @@ class ArenaBaseEnv(ABC, gymnasium.Env):
         super().reset(seed=seed)
 
         # Stop the robot immediately.
-        if self._cmd_vel_pub is not None:
-            self._cmd_vel_pub.publish(Twist())
+        self._halt()
 
         try:
             steps_this_episode = self._steps_curr_episode

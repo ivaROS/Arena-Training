@@ -1,5 +1,6 @@
 from rosnav_rl.cfg.logging import LoggingCfg 
 
+from .gate import GateCfg
 from .general import GeneralCfg
 from .monitor import MonitoringCfg
 from .profile import ProfilingCfg

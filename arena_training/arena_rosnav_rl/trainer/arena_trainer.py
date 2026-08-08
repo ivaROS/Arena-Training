@@ -248,8 +248,18 @@ class ArenaTrainer(ABC):
         linear = (cont.linear.min, cont.linear.max)
         angular = (cont.angular.min, cont.angular.max)
 
+        # A planner-select gate does not command the robot, so its action space
+        # is NOT derived from the robot's kinematics — keep the configured one.
+        # The hardware-derived observation/reward parameters below still apply.
+        configured_space = self.config.agent_config.action_space
+        keep_configured_action_space = (
+            getattr(configured_space, "type", None) == "planner_select"
+        )
+
         # --- action space from robot description ---
-        if robot_desc.is_holonomic:
+        if keep_configured_action_space:
+            action_space = configured_space
+        elif robot_desc.is_holonomic:
             action_space = OmnidirectionalActionSpace(
                 linear_range_x=linear,
                 linear_range_y=linear,
@@ -264,6 +274,8 @@ class ArenaTrainer(ABC):
         # Carry over the discretization config from the agent_config YAML, then
         # resolve it immediately using the robot's built-in discrete action list.
         discretization_cfg = self.config.agent_config.discretization
+        if keep_configured_action_space:
+            discretization_cfg = None
         if discretization_cfg is not None:
             action_space = action_space.model_copy(
                 update={"discretization": discretization_cfg}

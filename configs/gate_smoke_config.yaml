@@ -1,0 +1,178 @@
+# SMOKE-TEST CONFIG — learned planner-switch GATE (hybrid Phase 2).
+#
+# The policy does not drive the robot. DynamicGap and the SICNav bridge both run
+# on the hybrid substrate; the agent's Discrete(2) action picks which one owns
+# cmd_vel, published as a std_msgs/String on `controller_selector` (exactly the
+# topic the heuristic controller_switch node uses).
+#
+# RUN (heuristic switch node MUST be off, or it fights the policy for the topic):
+#   arena train sim:=gazebo world:=map_corridor robot:=jackal \
+#     mobile:=hybrid mobile.switch_source:=external \
+#     train_config:=gate_smoke_config.yaml headless:=true
+#
+# Verifies the plumbing only (~2000 steps, 1 env). Use gate_training_config.yaml
+# for real training.
+resume: false
+
+agent_config:
+  name: gate_smoke  # saved under agents/gate_smoke/
+
+  # NOT derived from the robot description — a gate action is a planner choice,
+  # not a velocity. Index order matters: index 0 is the episode-start/default
+  # planner. Names must match the hybrid controller ids (cmd_vel_mux `names`
+  # / the hybrid controller_config plugin keys).
+  action_space:
+    type: planner_select
+    planners: [DynamicGap, SICNav]
+
+  framework:
+    name: stable_baselines3
+    algorithm:
+      type: PPO
+      architecture_name: AGENT_1  # laser + dist/angle-to-subgoal + last action
+      checkpoint: last_model
+      parameters:
+        batch_size: 64
+        clip_range: 0.2
+        clip_range_vf: null
+        device: cuda
+        ent_coef: 0.01  # >0: a 2-action gate collapses to one planner without exploration pressure
+        gae_lambda: 0.95
+        gamma: 0.99
+        learning_rate:
+          type: linear
+          kwargs:
+            initial_value: 0.001
+            final_value: 0.0001
+        max_grad_norm: 0.5
+        n_epochs: 3
+        n_steps: null
+        normalize_advantage: true
+        sde_sample_freq: -1
+        seed: 42
+        stats_window_size: 100
+        target_kl: 1.0
+        tensorboard_log: null
+        total_timesteps: 600  # the field model.learn() actually reads; first PPO update at 128 steps
+        total_batch_size: 128
+        use_sde: false
+        verbose: 2
+        vf_coef: 0.22
+      transfer_weights: null
+    normalization: null
+
+  parameters:
+    normalize: true
+    normalizer: max_abs
+
+  # Planner-agnostic: every unit below reads the observation dict, so it scores
+  # the OUTCOME of whichever planner the gate selected.
+  reward:
+    reward_unit_kwargs: null
+    verbose: 1
+    reward_function_dict:
+      goal_reached:
+        reward: 20
+        _follow_subgoal: false
+      safe_distance:
+        reward: -0.1
+      factored_safe_distance:
+        factor: -0.2
+      approach_goal:
+        pos_factor: 0.3
+        neg_factor: 0.4
+        _goal_update_threshold: 0.25
+        _follow_subgoal: true
+        _on_safe_dist_violation: true
+      collision:
+        reward: -15
+
+arena_cfg:
+  # Gate-specific settings (only read for a planner_select action space).
+  gate:
+    selector_topic: controller_selector
+    switch_penalty: 0.05   # per switch; without it the gate chatters at the control rate
+    min_dwell_steps: 2     # hard floor on chattering (2 steps @ 2 Hz = 1 s)
+
+  general:
+    debug_mode: false
+    goal_radius: 0.5
+    max_num_moves_per_eps: 120  # 120 steps @ 2 Hz = 60 s of sim per episode
+    n_envs: 1  # one full nav2 + SICNav-bridge stack per env — keep at 1 for the smoke run
+    n_timesteps: 2000
+    no_gpu: false
+    safety_distance: 1.0
+    show_progress_bar: true
+    # 2 Hz, NOT 10: the gate arbitrates between planners that run their own
+    # control loops. Switching faster than the planners can act (SICNav's IPOPT
+    # solve is 0.2-1.0 s) just injects transients.
+    control_hz: 2.0
+
+  logging:
+    default_level: INFO
+    overrides:
+      rosnav_rl.observations: WARNING
+      rosnav_rl.reward: WARNING
+      rosnav_rl.spaces: WARNING
+    ros_level: WARNING
+    ros_overrides: {}
+
+  task:
+    tm_modules: staged
+    tm_obstacles: random
+    tm_robots: random
+    staged:
+      # 0-indexed: `1` would start on the LAST of these two stages, so the run
+      # stops the moment it is mastered. See gate_training_config.yaml.
+      starting_stage: 0
+      threshold_type: succ
+      upper_threshold: 0.9
+      lower_threshold: 0.3
+      parameter_node_template: "/arena/env_{i}/task_generator_node"
+      timeout: 5.0
+      curriculum_definition:
+        # Stage 1: heavily crowded on purpose. map_empty is 31.3 x 24.1 m (~754 m2),
+        # so 1-2 peds is an empty room and the gate would never need SICNav. This
+        # smoke run doubles as the CPU/RTF measurement for the top of the real
+        # curriculum, so it uses the HEAVIEST ped count, not the lightest.
+        - task.random.static.n: [0, 0]
+          task.random.interactive.n: [0, 0]
+          task.random.dynamic.n: [24, 28]
+          task.random.static.models: []
+          task.random.interactive.models: []
+          task.random.dynamic.models: [Common/Pedestrian/arenian]
+          goal_tolerance_radius: 1.5
+        # Stage 2: present only so the staged validator has room (starting_stage
+        # must be < number of stages). Unreached in a 2000-step run.
+        - task.random.static.n: [1, 2]
+          task.random.interactive.n: [0, 0]
+          task.random.dynamic.n: [24, 28]
+          task.random.static.models: [Hospital/SM_Chair_01a]
+          task.random.interactive.models: []
+          task.random.dynamic.models: [Common/Pedestrian/arenian]
+          goal_tolerance_radius: 1.2
+
+  monitoring:
+    wandb:
+      enabled: false
+      project_name: Arena-RL
+      group: null
+      run_name: null
+      tags: null
+    episode_logging:
+      last_n_episodes: 25
+      record_actions: true  # records which planner was chosen each step
+    eval_metrics: false
+    training_metrics: true
+
+  callbacks:
+    periodic_evaluation:
+      eval_freq: 256
+      max_num_moves_per_eps: 120
+      n_eval_episodes: 2
+    stop_training_on_threshold:
+      threshold: 0.9
+      threshold_type: succ
+      verbose: 1
+
+  profiling: null

@@ -154,6 +154,23 @@ class StableBaselines3Trainer(ArenaTrainer):
             trainer_logger=_logging.getLogger(__name__),
         )
 
+    def _env_kwargs(self) -> dict:
+        """Extra env constructor kwargs implied by the configured action space.
+
+        A ``planner_select`` agent runs :class:`PlannerGateEnv`, which takes the
+        gate settings (selector topic, switch penalty, dwell time) from
+        ``arena_cfg.gate``. Every other action space uses the plain env and
+        needs no extras.
+        """
+        if getattr(self.config.agent_config.action_space, "type", None) != "planner_select":
+            return {}
+        gate_cfg = self.config.arena_cfg.gate
+        return {
+            "selector_topic": gate_cfg.selector_topic,
+            "switch_penalty": gate_cfg.switch_penalty,
+            "min_dwell_steps": gate_cfg.min_dwell_steps,
+        }
+
     def _create_environments(self) -> None:
         """Creates training and evaluation environments for the RL agent.
 
@@ -182,6 +199,7 @@ class StableBaselines3Trainer(ArenaTrainer):
             simulation_state_container=self.agent_parameters,
             wrappers=[partial(TimeSyncWrapper, control_hz=self.config.arena_cfg.general.control_hz)],
             observations_config=self.config.agent_config.observations_config,
+            env_kwargs=self._env_kwargs(),
         )
         t0 = time.monotonic()
         env = sb3_wrap_env(

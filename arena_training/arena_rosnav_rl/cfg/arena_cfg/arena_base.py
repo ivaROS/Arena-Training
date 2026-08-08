@@ -3,6 +3,7 @@ from typing import Optional
 from pydantic import BaseModel, field_validator
 from rosnav_rl.cfg.logging import LoggingCfg 
 
+from .gate import GateCfg
 from .general import GeneralCfg
 from .monitor import MonitoringCfg
 from .profile import ProfilingCfg
@@ -12,6 +13,8 @@ from .task import TaskCfg
 
 class ArenaBaseCfg(BaseModel):
     general: Optional[GeneralCfg] = GeneralCfg()
+    # Only used with a `planner_select` action space (hybrid switch gate).
+    gate: GateCfg = GateCfg()
     logging: Optional[LoggingCfg] = LoggingCfg()
     monitoring: Optional[MonitoringCfg] = MonitoringCfg()
     task: Optional[TaskCfg] = TaskCfg()

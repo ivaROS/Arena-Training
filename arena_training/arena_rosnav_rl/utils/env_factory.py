@@ -31,8 +31,20 @@ def load_vec_framestack(stack_size: int, env: VecEnv) -> VecEnv:
     return VecFrameStack(env, n_stack=stack_size, channels_order="first")
 
 
-def determine_env_class(simulator: Simulator) -> Union[gym.Env, gym.Wrapper]:
-    """Determines the environment class based on the specified simulator."""
+def determine_env_class(
+    simulator: Simulator,
+    space_manager: Optional[rosnav_rl.BaseSpaceManager] = None,
+) -> Union[gym.Env, gym.Wrapper]:
+    """Determines the environment class.
+
+    A ``planner_select`` action space means the policy arbitrates between
+    already-running local planners instead of driving ``cmd_vel`` itself, which
+    is a different actuation path — hence a different env class.
+    """
+    if space_manager is not None:
+        spec = space_manager.action_space_manager.spec
+        if getattr(spec, "type", None) == "planner_select":
+            return arena_envs.PlannerGateEnv
     return arena_envs.GazeboEnv
     if simulator == Simulator.FLATLAND:
         return arena_envs.FlatlandEnv
@@ -89,6 +101,7 @@ def _test_init_env_fnc(
     seed: int = 0,
     wrappers: List[Callable[[Tuple[Type[gym.Wrapper], Any]], gym.Wrapper]] = None,
     observations_config: Optional[str] = None,
+    env_kwargs: Optional[dict] = None,
 ) -> callable:
 
     def _init_env() -> Union[gym.Env, gym.Wrapper]:
@@ -103,6 +116,7 @@ def _test_init_env_fnc(
             obs_unit_kwargs=obs_unit_kwargs,
             observations_config=observations_config,
             wait_for_obs=True,
+            **(env_kwargs or {}),
         )
         for wrapper in wrappers or []:
             env = wrapper(env)
@@ -174,6 +188,7 @@ def make_envs(
     node: SupervisorNode = None,
     wrappers: List[Callable[[Tuple[Type[gym.Wrapper], Any]], gym.Wrapper]] = None,
     observations_config: Optional[str] = None,
+    env_kwargs: Optional[dict] = None,
 ) -> List[Callable]:
     """
     Creates a list of environment initialization functions.
@@ -187,15 +202,18 @@ def make_envs(
         namespace_fn: Function mapping index → environment namespace string.
         wrappers: Optional gym wrappers to apply to each environment.
         observations_config: Path to a custom observations YAML config file.
+        env_kwargs: Extra constructor kwargs forwarded to the env class
+            (e.g. the planner-gate settings for a ``planner_select`` agent).
 
     Returns:
         List of callables, each initializing a gym environment when called.
     """
+    env_class = determine_env_class(None, space_manager=rl_agent.space_manager)
 
     def create_env_fnc(ns: Union[str, Namespace]) -> callable:
         return _test_init_env_fnc(
             node=node,
-            env_class=determine_env_class(None),
+            env_class=env_class,
             ns=ns,
             space_manager=rl_agent.space_manager,
             reward_function=rl_agent.reward_function.copy(),
@@ -204,6 +222,7 @@ def make_envs(
             init_by_call=init_env_by_call,
             wrappers=wrappers,
             observations_config=observations_config,
+            env_kwargs=env_kwargs,
         )
 
     return [create_env_fnc(ns=namespace_fn(idx)) for idx in range(n_envs)]

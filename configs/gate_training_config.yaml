@@ -1,0 +1,215 @@
+# TRAINING CONFIG — learned planner-switch GATE (hybrid Phase 2).
+#
+# The policy does not drive the robot. DynamicGap and the SICNav bridge both run
+# on the hybrid substrate; the agent's Discrete(2) action picks which one owns
+# cmd_vel, published as a std_msgs/String on `controller_selector` (exactly the
+# topic the heuristic controller_switch node uses).
+#
+# RUN (heuristic switch node MUST be off, or it fights the policy for the topic):
+#   arena train sim:=gazebo world:=map_corridor robot:=jackal \
+#     mobile:=hybrid mobile.switch_source:=external \
+#     train_config:=gate_training_config.yaml headless:=true
+#
+# Prove the plumbing with gate_smoke_config.yaml FIRST — one env here is already
+# a full nav2 + SICNav-bridge stack, so a broken run is expensive.
+resume: false
+
+agent_config:
+  name: gate_v1  # agent name (must be unique) — saved under agents/gate_v1/
+
+  # NOT derived from the robot description — a gate action is a planner choice,
+  # not a velocity. Index order matters: index 0 is the episode-start/default
+  # planner. Names must match the hybrid controller ids (cmd_vel_mux `names`
+  # / the hybrid controller_config plugin keys).
+  action_space:
+    type: planner_select
+    planners: [DynamicGap, SICNav]
+
+  framework:
+    name: stable_baselines3
+    algorithm:
+      type: PPO
+      architecture_name: AGENT_1  # laser + dist/angle-to-subgoal + last action
+      checkpoint: last_model
+      parameters:
+        batch_size: 128
+        clip_range: 0.2
+        clip_range_vf: null
+        device: cuda
+        ent_coef: 0.01  # >0: a 2-action gate collapses to one planner without exploration pressure
+        gae_lambda: 0.95
+        gamma: 0.99
+        learning_rate:
+          type: linear
+          kwargs:
+            initial_value: 0.001
+            final_value: 0.0001
+        max_grad_norm: 0.5
+        n_epochs: 5
+        n_steps: null
+        normalize_advantage: true
+        sde_sample_freq: -1
+        seed: null
+        stats_window_size: 100
+        target_kl: 1.0
+        tensorboard_log: null
+        # The field model.learn() actually reads. At control_hz 2.0 across 2 envs this is
+        # ~20 h wall-clock at RTF ~1; stop_training_on_threshold may end it sooner.
+        total_timesteps: 300000
+        total_batch_size: 512
+        use_sde: false
+        verbose: 2
+        vf_coef: 0.22
+      transfer_weights: null
+    normalization: null
+
+  parameters:
+    normalize: true
+    normalizer: max_abs
+
+  # Planner-agnostic: every unit below reads the observation dict, so it scores
+  # the OUTCOME of whichever planner the gate selected.
+  reward:
+    reward_unit_kwargs: null
+    verbose: 1
+    reward_function_dict:
+      goal_reached:
+        reward: 20
+        _follow_subgoal: false
+      safe_distance:
+        reward: -0.1
+      factored_safe_distance:
+        factor: -0.2
+      approach_goal:
+        pos_factor: 0.3
+        neg_factor: 0.4
+        _goal_update_threshold: 0.25
+        _follow_subgoal: true
+        _on_safe_dist_violation: true
+      collision:
+        reward: -15
+
+arena_cfg:
+  # Gate-specific settings (only read for a planner_select action space).
+  gate:
+    selector_topic: controller_selector
+    switch_penalty: 0.05   # per switch; without it the gate chatters at the control rate
+    min_dwell_steps: 2     # hard floor on chattering (2 steps @ 2 Hz = 1 s)
+
+  general:
+    debug_mode: false
+    goal_radius: 0.5
+    max_num_moves_per_eps: 300  # 300 steps @ 2 Hz = 150 s of sim per episode
+    n_envs: 2  # one full nav2 + SICNav-bridge stack PER ENV — raise carefully, it is heavy
+    n_timesteps: 300000  # informational; total_timesteps is what bounds model.learn()
+    no_gpu: false
+    safety_distance: 1.0
+    show_progress_bar: false
+    # 2 Hz, NOT 10: the gate arbitrates between planners that run their own
+    # control loops. Switching faster than the planners can act (SICNav's IPOPT
+    # solve is 0.2-1.0 s) just injects transients.
+    control_hz: 2.0
+
+  logging:
+    default_level: INFO
+    overrides:
+      rosnav_rl.observations: WARNING
+      rosnav_rl.reward: WARNING
+      rosnav_rl.spaces: WARNING
+    ros_level: WARNING
+    ros_overrides: {}
+
+  task:
+    tm_modules: staged
+    tm_obstacles: random
+    tm_robots: random
+    staged:
+      # 0-INDEXED (curriculum_base.py: `curriculum_index = starting_stage`).
+      # `starting_stage: 1` — the value in every stock Arena config — silently
+      # starts on the SECOND stage and skips the easiest rung.
+      starting_stage: 0
+      threshold_type: succ
+      upper_threshold: 0.9
+      lower_threshold: 0.3
+      parameter_node_template: "/arena/env_{i}/task_generator_node"
+      timeout: 5.0
+      curriculum_definition:
+        # Crowd ladder for map_corridor (40.5 x 7.5 m, ~278 m2 free).
+        #
+        # WHY NOT map_empty: measured 2026-08-08, a 24-28 ped crowd on map_empty
+        # (0.035 peds/m2) still gave 6/7 episode successes and 100% eval. That
+        # world is 24 m WIDE, so there is always a detour and no ped count makes
+        # the lane blockable — the gate would collapse to always-DynamicGap and
+        # still score perfectly. map_corridor is 7.5 m wide: same crowd cannot be
+        # walked around, which is the only regime where SICNav's crowd MPC beats
+        # DynamicGap's gap-following, i.e. the only regime the gate can learn from.
+        #
+        # Counts are rescaled to the smaller area — 24-28 peds here would be
+        # ~0.10 peds/m2 in a 7.5 m corridor, i.e. impassable, not instructive.
+        # Pedestrians are nearly free CPU-wise (measured: 24-28 peds cost ~2%
+        # throughput vs 1-2), so the ladder is bounded by navigability, not cost.
+        #
+        # Stage 1: light traffic (~0.013/m2) — peds from the very first stage.
+        - task.random.static.n: [0, 0]
+          task.random.interactive.n: [0, 0]
+          task.random.dynamic.n: [3, 4]
+          task.random.static.models: []
+          task.random.interactive.models: []
+          task.random.dynamic.models: [Common/Pedestrian/arenian]
+          goal_tolerance_radius: 1.5
+        # Stage 2: ~0.025/m2 + first clutter — where the two planners start to
+        # differ, so the gate gets signal.
+        - task.random.static.n: [1, 2]
+          task.random.interactive.n: [0, 0]
+          task.random.dynamic.n: [6, 8]
+          task.random.static.models: [Hospital/SM_Chair_01a]
+          task.random.interactive.models: []
+          task.random.dynamic.models: [Common/Pedestrian/arenian]
+          goal_tolerance_radius: 1.2
+
+        # Stage 3: cluttered + crowded — DynamicGap's gap geometry and SICNav's
+        # crowd MPC pull apart here.
+        - task.random.static.n: [3, 5]
+          task.random.interactive.n: [0, 0]
+          task.random.dynamic.n: [10, 12]
+          task.random.static.models: [Hospital/SM_Chair_01a, Hospital/SM_BedSideTable_01b, Hospital/SM_TrashCan]
+          task.random.interactive.models: []
+          task.random.dynamic.models: [Common/Pedestrian/arenian]
+          goal_tolerance_radius: 1.0
+
+        # Stage 4: dense crowd (~0.058/m2) in a 7.5 m corridor, tight goal
+        # tolerance. This is the regime the gate exists for: a lane blocked by
+        # moving people with no room to detour, where DynamicGap's scan-derived
+        # gaps get brittle and SICNav's crowd MPC pays off.
+        - task.random.static.n: [3, 5]
+          task.random.interactive.n: [0, 0]
+          task.random.dynamic.n: [14, 18]
+          task.random.static.models: [Hospital/SM_Chair_01a, Hospital/SM_BedSideTable_01b, Hospital/SM_TrashCan, Hospital/IV_Stand]
+          task.random.interactive.models: []
+          task.random.dynamic.models: [Common/Pedestrian/arenian]
+          goal_tolerance_radius: 0.8
+
+  monitoring:
+    wandb:
+      enabled: false
+      project_name: Arena-RL
+      group: null
+      run_name: null
+      tags: null
+    episode_logging:
+      last_n_episodes: 25
+      record_actions: true  # records which planner was chosen each step
+    eval_metrics: false
+    training_metrics: true
+
+  callbacks:
+    periodic_evaluation:
+      eval_freq: 20000
+      max_num_moves_per_eps: 400
+      n_eval_episodes: 10
+    stop_training_on_threshold:
+      threshold: 0.9
+      threshold_type: succ
+      verbose: 1
+
+  profiling: null
