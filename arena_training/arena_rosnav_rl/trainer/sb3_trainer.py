@@ -250,11 +250,21 @@ class StableBaselines3Trainer(ArenaTrainer):
 
     def _train_impl(self, *args, **kwargs) -> None:
         """Implementation of training logic."""
-        self.agent.train(
-            total_timesteps=self.config.agent_config.framework.algorithm.parameters.total_timesteps,
-            callback=self.eval_cb,
-            progress_bar=self.config.agent_config.framework.algorithm.parameters.show_progress_bar,
-        )
+        # Unlike ArenaTrainer._train_impl this override never saved last_model, so an
+        # interrupted (Ctrl+C) or finished run lost everything since the last eval's
+        # best_model. Save in `finally` so it happens on interrupt and on errors too.
+        try:
+            self.agent.train(
+                total_timesteps=self.config.agent_config.framework.algorithm.parameters.total_timesteps,
+                callback=self.eval_cb,
+                progress_bar=self.config.agent_config.framework.algorithm.parameters.show_progress_bar,
+            )
+        finally:
+            try:
+                self._save_model(checkpoint="last_model")
+                print(f"Saved last_model to {self.paths[Paths.Agent].path}", flush=True)
+            except Exception as e:  # never mask the original exception
+                print(f"Failed to save last_model: {e!r}", flush=True)
 
     def _complete_model_initialization(self, train_env: VecEnv) -> None:
         """Complete the initialization of the RL model.

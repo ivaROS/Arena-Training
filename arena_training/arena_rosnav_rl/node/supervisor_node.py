@@ -22,7 +22,8 @@ class SupervisorNode(Node):
         # rcl_wait so the worker's main thread can run Python code concurrently.
         self._executor = SingleThreadedExecutor()
         self._executor.add_node(self)
-        self._spin_thread = threading.Thread(target=self._spin_loop)
+        # daemon: a stuck spin thread must never keep the process alive at exit.
+        self._spin_thread = threading.Thread(target=self._spin_loop, daemon=True)
 
         self.set_parameters([rclpy.parameter.Parameter("use_sim_time", rclpy.parameter.Parameter.Type.BOOL, True)])
 
@@ -50,7 +51,13 @@ class SupervisorNode(Node):
             try:
                 # Use the executor to handle all callback groups
                 self._executor.spin_once(timeout_sec=0.001)
+            except rclpy.executors.ExternalShutdownException:
+                return  # context shut down (e.g. SIGINT); nothing left to spin
             except Exception as e:
+                if not self.context.ok():
+                    # After rclpy shutdown every spin_once raises; retrying would
+                    # busy-loop forever and (non-daemon) block interpreter exit.
+                    return
                 # Never let the spin thread die silently: dying makes every
                 # async service call wait forever on its completion event.
                 try:
