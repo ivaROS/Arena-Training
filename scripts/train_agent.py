@@ -326,8 +326,24 @@ def main():
         return 1
 
 
+def _enable_stack_dumps() -> None:
+    """`kill -USR1 <pid>` appends all thread stacks to ~/.ros/log/trainer_stacks_<pid>.txt."""
+    import faulthandler
+    import os
+    import signal
+
+    try:
+        log_dir = os.environ.get("ROS_LOG_DIR") or os.path.expanduser("~/.ros/log")
+        os.makedirs(log_dir, exist_ok=True)
+        fh = open(os.path.join(log_dir, f"trainer_stacks_{os.getpid()}.txt"), "a")  # noqa: SIM115
+        faulthandler.register(signal.SIGUSR1, file=fh, all_threads=True, chain=False)
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
     exit_code = 1
+    _enable_stack_dumps()
 
     try:
         # Initialize ROS 2 Python client library
@@ -355,4 +371,13 @@ if __name__ == "__main__":
             logger.error(f"Error during shutdown: {e}")
 
         logger.info(f"Exiting with code {exit_code}")
-        sys.exit(exit_code)
+        # Hard exit: the model is already saved (see StableBaselines3Trainer._train_impl).
+        # After Ctrl+C, interpreter finalization blocked indefinitely in poll() on the
+        # multiprocessing children (env workers stuck mid-step on the dead ROS context),
+        # so the process never exited. Flush and leave without running finalizers.
+        import os
+
+        sys.stdout.flush()
+        sys.stderr.flush()
+        logging.shutdown()
+        os._exit(exit_code)
