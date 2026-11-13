@@ -326,6 +326,35 @@ def main():
         return 1
 
 
+def _kill_descendants() -> None:
+    """SIGKILL every descendant process (env workers, forkserver, resource tracker).
+
+    We hard-exit with os._exit, which skips multiprocessing's cleanup; without this the
+    env worker processes (often stuck mid-step on the dead ROS context) were orphaned.
+    """
+    import os
+    import signal
+
+    me = os.getpid()
+    found: list[int] = []
+    todo = [me]
+    while todo:
+        pid = todo.pop()
+        try:
+            for task in os.listdir(f"/proc/{pid}/task"):
+                with open(f"/proc/{pid}/task/{task}/children") as fh:
+                    kids = [int(c) for c in fh.read().split()]
+                found.extend(kids)
+                todo.extend(kids)
+        except (OSError, ValueError):
+            continue
+    for pid in reversed(found):  # deepest first
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def _enable_stack_dumps() -> None:
     """`kill -USR1 <pid>` appends all thread stacks to ~/.ros/log/trainer_stacks_<pid>.txt."""
     import faulthandler
@@ -380,4 +409,5 @@ if __name__ == "__main__":
         sys.stdout.flush()
         sys.stderr.flush()
         logging.shutdown()
+        _kill_descendants()
         os._exit(exit_code)
