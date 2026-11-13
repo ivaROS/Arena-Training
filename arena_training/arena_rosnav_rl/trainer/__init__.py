@@ -24,6 +24,11 @@ def get_trainer(
             f"Unsupported framework: {framework!r}. "
             f"Supported: {[f.value for f in _REGISTRY]}"
         )
-    if namespace_fn is not None:
-        return cls(config, namespace_fn=namespace_fn)
-    return cls(config)
+    # Pass `resume` explicitly: StableBaselines3Trainer has no __init__ of its own, so
+    # without it ArenaTrainer's default resume=False applied, checkpoint_path was None,
+    # and every "resume: true" run silently started from a freshly initialised model.
+    # (DreamerV3Trainer forwards config.resume itself and takes no resume kwarg.)
+    kwargs = {} if namespace_fn is None else {"namespace_fn": namespace_fn}
+    if cls is not DreamerV3Trainer:
+        kwargs["resume"] = bool(getattr(config, "resume", False))
+    return cls(config, **kwargs)

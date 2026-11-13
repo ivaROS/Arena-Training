@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 import time
 from dataclasses import dataclass
 from functools import partial
@@ -296,6 +297,13 @@ class StableBaselines3Trainer(ArenaTrainer):
             / self.config.agent_config.framework.algorithm.checkpoint
         )
 
+        print(
+            f"[SB3Trainer] resume={self.is_resume} -> "
+            + (f"loading checkpoint {checkpoint_path}.zip" if checkpoint_path else "initialising a NEW model"),
+            flush=True,
+        )
+        if checkpoint_path is not None and not Path(f"{checkpoint_path}.zip").is_file():
+            raise FileNotFoundError(f"resume checkpoint not found: {checkpoint_path}.zip")
         self.agent.initialize_model(
             env=train_env,
             no_gpu=self.config.arena_cfg.general.no_gpu,
